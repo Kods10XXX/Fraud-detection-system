@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FDS — Live Transaction Monitor</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: #1a1d23;
+      color: #ecf0f1;
+      padding: 24px;
+    }
+    h1 { font-size: 1.4rem; margin-bottom: 8px; }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .status { display: flex; align-items: center; gap: 8px; }
+    .dot {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: #95A5A6;
+    }
+    .dot.connected { background: #27AE60; animation: pulse 1.5s infinite; }
+    @keyframes pulse { 50% { opacity: 0.5; } }
+    .controls button {
+      margin-left: 8px;
+      padding: 8px 14px;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    #btnPause { background: #3498db; color: white; }
+    #btnClear { background: #7f8c8d; color: white; }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .card {
+      background: #2c3e50;
+      border-radius: 8px;
+      padding: 16px;
+      text-align: center;
+    }
+    .card .label { font-size: 0.85rem; color: #bdc3c7; }
+    .card .value { font-size: 1.8rem; font-weight: 700; margin-top: 4px; }
+    .card.accept .value { color: #27AE60; }
+    .card.block .value { color: #E74C3C; }
+    .card.review .value { color: #E67E22; }
+    .meta {
+      background: #2c3e50;
+      border-radius: 8px;
+      padding: 12px 16px;
+      margin-bottom: 16px;
+      display: flex;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+    #chartWrap {
+      background: #2c3e50;
+      border-radius: 8px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    canvas { width: 100%; max-width: 600px; height: 120px; display: block; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: #2c3e50;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    th, td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid #34495e;
+      font-size: 0.9rem;
+    }
+    th { background: #34495e; color: #bdc3c7; }
+    tr.dec-ACCEPT td:last-child { color: #27AE60; }
+    tr.dec-BLOCK td { color: #E74C3C; }
+    tr.dec-REVIEW td { color: #E67E22; }
+    tr.dec-ERROR td { color: #95A5A6; }
+    tr.flash td { animation: flashBlock 2s ease-out; }
+    @keyframes flashBlock {
+      0%, 30% { background: rgba(231, 76, 60, 0.45); }
+      100% { background: transparent; }
+    }
+    .section-title { margin: 16px 0 8px; font-size: 1rem; color: #bdc3c7; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>FDS — Live Transaction Monitor</h1>
+      <div class="status">
+        <span class="dot" id="statusDot"></span>
+        <span id="statusText">Connecting…</span>
+      </div>
+    </div>
+    <div class="controls">
+      <button type="button" id="btnPause">PAUSE</button>
+      <button type="button" id="btnClear">CLEAR</button>
+    </div>
+  </div>
+
+  <div class="cards">
+    <div class="card"><div class="label">Total</div><div class="value" id="cntTotal">0</div></div>
+    <div class="card accept"><div class="label">ACCEPT</div><div class="value" id="cntAccept">0 (0%)</div></div>
+    <div class="card block"><div class="label">BLOCK</div><div class="value" id="cntBlock">0 (0%)</div></div>
+    <div class="card review"><div class="label">REVIEW</div><div class="value" id="cntReview">0 (0%)</div></div>
+  </div>
+
+  <div class="meta">
+    <span>Fraudes détectées : <strong id="fraudDetected">0/0</strong></span>
+    <span>Score ML moyen : <strong id="avgMl">0</strong></span>
+  </div>
+
+  <div id="chartWrap">
+    <canvas id="barChart" width="600" height="120"></canvas>
+  </div>
+
+  <div class="section-title">Transactions récentes (50 dernières)</div>
+  <table>
+    <thead>
+      <tr>
+        <th>ID</th>
+        <th>Type</th>
+        <th>Amount</th>
+        <th>Dec.</th>
+        <th>ML Score</th>
+      </tr>
+    </thead>
+    <tbody id="txBody"></tbody>
+  </table>
+
+  <script>
+    const MAX_ROWS = 50;
+    let paused = false;
+    let es = null;
+    const stats = { total: 0, accept: 0, block: 0, review: 0, error: 0 };
+    let fraudLabels = 0;
+    let fraudBlocked = 0;
+    let mlSum = 0;
+    let mlCount = 0;
+    const rows = [];
+
+    const el = (id) => document.getElementById(id);
+
+    function pct(n, total) {
+      return total === 0 ? "0%" : `(${((n / total) * 100).toFixed(1)}%)`;
+    }
+
+    function refreshCounters() {
+      el("cntTotal").textContent = stats.total;
+      el("cntAccept").textContent = `${stats.accept} ${pct(stats.accept, stats.total)}`;
+      el("cntBlock").textContent = `${stats.block} ${pct(stats.block, stats.total)}`;
+      el("cntReview").textContent = `${stats.review} ${pct(stats.review, stats.total)}`;
+      el("fraudDetected").textContent = `${fraudBlocked}/${fraudLabels}`;
+      el("avgMl").textContent = mlCount === 0 ? "0" : (mlSum / mlCount).toExponential(2);
+    }
+
+    function drawChart() {
+      const canvas = el("barChart");
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      const data = [
+        { label: "ACCEPT", val: stats.accept, color: "#27AE60" },
+        { label: "BLOCK", val: stats.block, color: "#E74C3C" },
+        { label: "REVIEW", val: stats.review, color: "#E67E22" },
+        { label: "ERROR", val: stats.error, color: "#95A5A6" },
+      ];
+      const max = Math.max(1, ...data.map(d => d.val));
+      const barW = 100;
+      const gap = 40;
+      data.forEach((d, i) => {
+        const x = 40 + i * (barW + gap);
+        const barH = (d.val / max) * (h - 40);
+        ctx.fillStyle = d.color;
+        ctx.fillRect(x, h - 20 - barH, barW, barH);
+        ctx.fillStyle = "#bdc3c7";
+        ctx.font = "12px sans-serif";
+        ctx.fillText(d.label, x, h - 4);
+        ctx.fillText(String(d.val), x + 30, h - 24 - barH);
+      });
+    }
+
+    setInterval(drawChart, 1000);
+
+    function shortId(id) {
+      if (!id) return "—";
+      return id.length > 8 ? id.slice(0, 8) + "…" : id;
+    }
+
+    function addRow(tx, flash) {
+      const dec = tx.decision || "ERROR";
+      const tr = document.createElement("tr");
+      tr.className = "dec-" + dec + (flash ? " flash" : "");
+      tr.innerHTML = `
+        <td title="${tx.transactionId || ""}">${shortId(tx.transactionId)}</td>
+        <td>${tx.type || "—"}</td>
+        <td>${tx.amount != null ? Number(tx.amount).toFixed(2) : "—"}</td>
+        <td>${dec}</td>
+        <td>${tx.mlScore != null && tx.mlScore >= 0 ? Number(tx.mlScore).toExponential(2) : "—"}</td>
+      `;
+      rows.unshift({ tr, tx });
+      if (rows.length > MAX_ROWS) {
+        const removed = rows.pop();
+        removed.tr.remove();
+      }
+      const tbody = el("txBody");
+      tbody.insertBefore(tr, tbody.firstChild);
+      if (flash) {
+        setTimeout(() => tr.classList.remove("flash"), 2000);
+      }
+    }
+
+    function handleEvent(raw) {
+      if (paused) return;
+      let tx;
+      try {
+        tx = JSON.parse(raw);
+      } catch (e) {
+        return;
+      }
+      stats.total++;
+      const dec = (tx.decision || "ERROR").toUpperCase();
+      if (dec === "ACCEPT") stats.accept++;
+      else if (dec === "BLOCK") stats.block++;
+      else if (dec === "REVIEW") stats.review++;
+      else stats.error++;
+
+      if (tx.isFraudLabel === 1) {
+        fraudLabels++;
+        if (dec === "BLOCK") fraudBlocked++;
+      }
+      if (typeof tx.mlScore === "number" && tx.mlScore >= 0) {
+        mlSum += tx.mlScore;
+        mlCount++;
+      }
+
+      addRow(tx, dec === "BLOCK");
+      refreshCounters();
+    }
+
+    function connect() {
+      if (es) es.close();
+      el("statusDot").classList.remove("connected");
+      el("statusText").textContent = "Connecting…";
+
+      es = new EventSource("/api/stream/transactions");
+      es.addEventListener("connected", () => {
+        el("statusDot").classList.add("connected");
+        el("statusText").textContent = "Connected";
+      });
+      es.addEventListener("transaction", (e) => handleEvent(e.data));
+      es.onerror = () => {
+        el("statusDot").classList.remove("connected");
+        el("statusText").textContent = "Disconnected — reconnecting…";
+        es.close();
+        setTimeout(connect, 3000);
+      };
+    }
+
+    el("btnPause").addEventListener("click", () => {
+      paused = !paused;
+      el("btnPause").textContent = paused ? "RESUME" : "PAUSE";
+    });
+
+    el("btnClear").addEventListener("click", () => {
+      stats.total = stats.accept = stats.block = stats.review = stats.error = 0;
+      fraudLabels = fraudBlocked = 0;
+      mlSum = mlCount = 0;
+      rows.length = 0;
+      el("txBody").innerHTML = "";
+      refreshCounters();
+      drawChart();
+    });
+
+    connect();
+    refreshCounters();
+    drawChart();
+  </script>
+</body>
+</html>

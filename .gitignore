@@ -1,0 +1,43 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Java / Maven
+target/
+*.class
+
+# Data, models, local DBs (too large for GitHub)
+*.pkl
+*.parquet
+*.mv.db
+*.csv
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+!fds-mobile-wallet/data/raw/paysim_sample.csv
+
+# Secrets and env
+.env
+.env.*
+
+# IDE / OS
+.vscode/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs and temp
+*.log
+explain_output.txt
+train_output.txt
+_tmp_*
+transactions_log.csv
+.git.bak
+.git_old_local
