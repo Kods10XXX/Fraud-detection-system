@@ -1,6 +1,6 @@
 # Fraud Detection System
 
-Système de détection de fraude en temps réel pour un mobile wallet (marché tunisien, exigences BCT / TUNPAY / CTAF).
+Système de détection de fraude en temps réel pour un mobile wallet PayVago (marché tunisien, exigences BCT / TUNPAY / CTAF).
 
 ## Modules
 
